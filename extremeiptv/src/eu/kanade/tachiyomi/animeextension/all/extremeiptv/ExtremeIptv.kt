@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.all.extremeiptv
 
-import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Handler
@@ -10,6 +9,7 @@ import androidx.preference.CheckBoxPreference
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.Preference
+import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
@@ -20,15 +20,15 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.applicationContext
+import keiyoushi.utils.getPreferencesLazy
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 import java.io.File
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -40,21 +40,19 @@ import java.util.concurrent.TimeUnit
  * Login is configured in the extension settings, either by pasting a whole
  * Xtream link or by entering server / username / password separately.
  * Series are a single entry; seasons are separated inside the episode list
- * by non-playable "— Season N —" header episodes, as requested, instead of
+ * by non-playable "— Season N —" header episodes instead of
  * AniZen's native season sub-entries (FetchType.Seasons).
  */
-class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
-
-    override val name = "Extreme IPTV"
-    override val lang = "all"
+@Source
+abstract class ExtremeIptv :
+    AniSource(),
+    ConfigurableAnimeSource {
     override val supportsLatest = true
 
     override val baseUrl: String
         get() = credentials()?.server ?: "http://localhost"
 
-    private val preferences: SharedPreferences by lazy {
-        Injekt.get<Application>().getSharedPreferences("source_$id", Context.MODE_PRIVATE)
-    }
+    private val preferences: SharedPreferences by getPreferencesLazy()
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -65,7 +63,10 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
      * via Preference.notifyChanged). If a layout pass still wins the race, retries
      * a few times with a delay instead of crashing the host app.
      */
-    private fun safeUi(attempt: Int = 0, block: () -> Unit) {
+    private fun safeUi(
+        attempt: Int = 0,
+        block: () -> Unit,
+    ) {
         mainHandler.post {
             try {
                 block()
@@ -78,26 +79,29 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         }
     }
 
-    override val client: OkHttpClient = OkHttpClient.Builder()
+    // Large catalogues can take minutes to download, so there is no overall call timeout.
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
-        .build()
+        .callTimeout(0, TimeUnit.SECONDS)
 
     // ------------------------------------------------------------------ login
 
     /** Saved profiles, migrating a pre-16.5 single login to "Default" once. */
     private fun profiles(): List<Profile> {
         val stored = ProfileStore.decode(preferences.getString(PREF_PROFILES, null))
-        val migrated = ProfileStore.migrate(
-            stored,
-            preferences.getString(PREF_LOGIN_MODE, MODE_LINK) ?: MODE_LINK,
-            preferences.getString(PREF_LOGIN_LINK, "") ?: "",
-            preferences.getString(PREF_SERVER, "") ?: "",
-            preferences.getString(PREF_USERNAME, "") ?: "",
-            preferences.getString(PREF_PASSWORD, "") ?: "",
-        )
+        val migrated =
+            ProfileStore.migrate(
+                stored,
+                preferences.getString(PREF_LOGIN_MODE, MODE_LINK) ?: MODE_LINK,
+                preferences.getString(PREF_LOGIN_LINK, "") ?: "",
+                preferences.getString(PREF_SERVER, "") ?: "",
+                preferences.getString(PREF_USERNAME, "") ?: "",
+                preferences.getString(PREF_PASSWORD, "") ?: "",
+            )
         if (migrated.size != stored.size) {
-            preferences.edit()
+            preferences
+                .edit()
                 .putString(PREF_PROFILES, ProfileStore.encode(migrated))
                 .putString(PREF_ACTIVE_PROFILE, migrated.firstOrNull()?.name)
                 .apply()
@@ -111,12 +115,11 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         return all.firstOrNull { it.name == active } ?: all.firstOrNull()
     }
 
-    private fun credentialsOf(profile: Profile): XtreamCredentials? =
-        if (profile.mode == MODE_SEPARATE) {
-            XtreamLinkParser.parseSeparate(profile.server, profile.username, profile.password)
-        } else {
-            XtreamLinkParser.parseLink(profile.link)
-        }
+    private fun credentialsOf(profile: Profile): XtreamCredentials? = if (profile.mode == MODE_SEPARATE) {
+        XtreamLinkParser.parseSeparate(profile.server, profile.username, profile.password)
+    } else {
+        XtreamLinkParser.parseLink(profile.link)
+    }
 
     private fun credentials(): XtreamCredentials? {
         activeProfile()?.let { return credentialsOf(it) }
@@ -133,34 +136,42 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
 
     /** Writes login fields back into the active profile (or creates Default). */
     private fun syncActiveProfileFromFields() {
-        val current = Profile(
-            name = activeProfile()?.name ?: "Default",
-            mode = preferences.getString(PREF_LOGIN_MODE, MODE_LINK) ?: MODE_LINK,
-            link = preferences.getString(PREF_LOGIN_LINK, "") ?: "",
-            server = preferences.getString(PREF_SERVER, "") ?: "",
-            username = preferences.getString(PREF_USERNAME, "") ?: "",
-            password = preferences.getString(PREF_PASSWORD, "") ?: "",
-        )
+        val current =
+            Profile(
+                name = activeProfile()?.name ?: "Default",
+                mode = preferences.getString(PREF_LOGIN_MODE, MODE_LINK) ?: MODE_LINK,
+                link = preferences.getString(PREF_LOGIN_LINK, "") ?: "",
+                server = preferences.getString(PREF_SERVER, "") ?: "",
+                username = preferences.getString(PREF_USERNAME, "") ?: "",
+                password = preferences.getString(PREF_PASSWORD, "") ?: "",
+            )
         if (credentialsOf(current) == null && profiles().isNotEmpty()) return
-        preferences.edit()
+        preferences
+            .edit()
             .putString(PREF_PROFILES, ProfileStore.encode(ProfileStore.upsert(profiles(), current)))
             .putString(PREF_ACTIVE_PROFILE, current.name)
             .apply()
     }
 
-    private fun groupDuplicatesEnabled(): Boolean =
-        preferences.getBoolean(PREF_GROUP_DUPLICATES, true)
+    private fun groupDuplicatesEnabled(): Boolean = preferences.getBoolean(PREF_GROUP_DUPLICATES, true)
 
-    private fun parentalLocked(): Boolean =
-        preferences.getBoolean(PREF_PARENTAL_ENABLED, false) &&
-            preferences.getString(PREF_PIN_HASH, null) != null && !parentalUnlocked
+    private fun parentalLocked(): Boolean = preferences.getBoolean(PREF_PARENTAL_ENABLED, false) &&
+        preferences.getString(PREF_PIN_HASH, null) != null && !parentalUnlocked
 
-    private fun adultCategoryIds(cat: Catalogue): Pair<Set<String>, Set<String>> =
-        cat.movieCategories.filter { AdultFilter.isAdultCategory(it.name) }.map { it.id }.toSet() to
-            cat.seriesCategories.filter { AdultFilter.isAdultCategory(it.name) }.map { it.id }.toSet()
+    private fun adultCategoryIds(cat: Catalogue): Pair<Set<String>, Set<String>> = cat.movieCategories
+        .filter { AdultFilter.isAdultCategory(it.name) }
+        .map { it.id }
+        .toSet() to
+        cat.seriesCategories
+            .filter { AdultFilter.isAdultCategory(it.name) }
+            .map { it.id }
+            .toSet()
 
     /** Hides adult-category titles while parental lock is on and locked. */
-    private fun visibleItems(cat: Catalogue, items: List<Item>): List<Item> {
+    private fun visibleItems(
+        cat: Catalogue,
+        items: List<Item>,
+    ): List<Item> {
         if (!parentalLocked()) return items
         val (adultMovies, adultSeries) = adultCategoryIds(cat)
         if (adultMovies.isEmpty() && adultSeries.isEmpty()) return items
@@ -193,7 +204,10 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         lateinit var expiryPref: Preference
         lateinit var connectionsPref: Preference
 
-        fun applyVisibility(mode: String?, safe: Boolean = false) {
+        fun applyVisibility(
+            mode: String?,
+            safe: Boolean = false,
+        ) {
             val separate = mode == MODE_SEPARATE
             val update = {
                 linkPref.setVisible(!separate)
@@ -209,8 +223,11 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         fun linkSummary(value: String?): String {
             val creds = XtreamLinkParser.parseLink(value)
             return if (creds == null) {
-                if (value.isNullOrBlank()) "Not set — paste the link from your provider"
-                else "Link not recognised — check it and try again"
+                if (value.isNullOrBlank()) {
+                    "Not set — paste the link from your provider"
+                } else {
+                    "Link not recognised — check it and try again"
+                }
             } else {
                 "Server: ${creds.server} • User: ${creds.username}"
             }
@@ -237,105 +254,111 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
             }
             screen.addPreference(this)
         }
-        linkPref = EditTextPreference(context).apply {
-            key = PREF_LOGIN_LINK
-            title = "Xtream link"
-            summary = linkSummary(preferences.getString(PREF_LOGIN_LINK, ""))
-            dialogTitle = "Xtream link"
-            dialogMessage = "Paste the full link from your provider, e.g. http://host:port/get.php?username=…&password=…"
-            setOnPreferenceChangeListener { pref, newValue ->
-                clearCache()
-                val summary = linkSummary(newValue as? String)
-                safeUi { pref.summary = summary }
-                mainHandler.postDelayed({ refreshStatus() }, 350L)
-                true
+        linkPref =
+            EditTextPreference(context).apply {
+                key = PREF_LOGIN_LINK
+                title = "Xtream link"
+                summary = linkSummary(preferences.getString(PREF_LOGIN_LINK, ""))
+                dialogTitle = "Xtream link"
+                dialogMessage = "Paste the full link from your provider, e.g. http://host:port/get.php?username=…&password=…"
+                setOnPreferenceChangeListener { pref, newValue ->
+                    clearCache()
+                    val summary = linkSummary(newValue as? String)
+                    safeUi { pref.summary = summary }
+                    mainHandler.postDelayed({ refreshStatus() }, 350L)
+                    true
+                }
+                screen.addPreference(this)
             }
-            screen.addPreference(this)
-        }
-        serverPref = EditTextPreference(context).apply {
-            key = PREF_SERVER
-            title = "Server"
-            summary = preferences.getString(PREF_SERVER, "")?.takeIf { it.isNotBlank() }
-                ?: "Not set — e.g. http://host:8080"
-            dialogTitle = "Server (URL:port)"
-            dialogMessage = "Server address with port, e.g. http://host:8080"
-            setOnPreferenceChangeListener { pref, newValue ->
-                clearCache()
-                val summary = (newValue as? String)?.takeIf { it.isNotBlank() } ?: "Not set — e.g. http://host:8080"
-                safeUi { pref.summary = summary }
-                mainHandler.postDelayed({ refreshStatus() }, 350L)
-                true
+        serverPref =
+            EditTextPreference(context).apply {
+                key = PREF_SERVER
+                title = "Server"
+                summary = preferences.getString(PREF_SERVER, "")?.takeIf { it.isNotBlank() }
+                    ?: "Not set — e.g. http://host:8080"
+                dialogTitle = "Server (URL:port)"
+                dialogMessage = "Server address with port, e.g. http://host:8080"
+                setOnPreferenceChangeListener { pref, newValue ->
+                    clearCache()
+                    val summary = (newValue as? String)?.takeIf { it.isNotBlank() } ?: "Not set — e.g. http://host:8080"
+                    safeUi { pref.summary = summary }
+                    mainHandler.postDelayed({ refreshStatus() }, 350L)
+                    true
+                }
+                screen.addPreference(this)
             }
-            screen.addPreference(this)
-        }
-        usernamePref = EditTextPreference(context).apply {
-            key = PREF_USERNAME
-            title = "Username"
-            summary = preferences.getString(PREF_USERNAME, "")?.takeIf { it.isNotBlank() } ?: "Not set"
-            dialogTitle = "Username"
-            setOnPreferenceChangeListener { pref, newValue ->
-                clearCache()
-                val summary = (newValue as? String)?.takeIf { it.isNotBlank() } ?: "Not set"
-                safeUi { pref.summary = summary }
-                mainHandler.postDelayed({ refreshStatus() }, 350L)
-                true
+        usernamePref =
+            EditTextPreference(context).apply {
+                key = PREF_USERNAME
+                title = "Username"
+                summary = preferences.getString(PREF_USERNAME, "")?.takeIf { it.isNotBlank() } ?: "Not set"
+                dialogTitle = "Username"
+                setOnPreferenceChangeListener { pref, newValue ->
+                    clearCache()
+                    val summary = (newValue as? String)?.takeIf { it.isNotBlank() } ?: "Not set"
+                    safeUi { pref.summary = summary }
+                    mainHandler.postDelayed({ refreshStatus() }, 350L)
+                    true
+                }
+                screen.addPreference(this)
             }
-            screen.addPreference(this)
-        }
-        passwordPref = EditTextPreference(context).apply {
-            key = PREF_PASSWORD
-            title = "Password"
-            summary = if (preferences.getString(PREF_PASSWORD, "").isNullOrEmpty()) "Not set" else "••••••••"
-            dialogTitle = "Password"
-            setOnBindEditTextListener { editText ->
-                editText.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        passwordPref =
+            EditTextPreference(context).apply {
+                key = PREF_PASSWORD
+                title = "Password"
+                summary = if (preferences.getString(PREF_PASSWORD, "").isNullOrEmpty()) "Not set" else "••••••••"
+                dialogTitle = "Password"
+                setOnBindEditTextListener { editText ->
+                    editText.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                setOnPreferenceChangeListener { pref, newValue ->
+                    clearCache()
+                    val summary = if ((newValue as? String).isNullOrEmpty()) "Not set" else "••••••••"
+                    safeUi { pref.summary = summary }
+                    mainHandler.postDelayed({ refreshStatus() }, 350L)
+                    true
+                }
+                screen.addPreference(this)
             }
-            setOnPreferenceChangeListener { pref, newValue ->
-                clearCache()
-                val summary = if ((newValue as? String).isNullOrEmpty()) "Not set" else "••••••••"
-                safeUi { pref.summary = summary }
-                mainHandler.postDelayed({ refreshStatus() }, 350L)
-                true
-            }
-            screen.addPreference(this)
-        }
         applyVisibility(preferences.getString(PREF_LOGIN_MODE, MODE_LINK))
 
         // ---- Playlists (profiles) ----
         header("Playlists")
-        val profilePref = ListPreference(context).apply {
-            key = PREF_ACTIVE_PROFILE
-            title = "Active playlist"
-            summary = "%s"
-            val all = profiles()
-            entries = all.map { it.name }.toTypedArray()
-            entryValues = entries
-            setDefaultValue(activeProfile()?.name)
-            setOnPreferenceChangeListener { _, newValue ->
-                val profile = profiles().firstOrNull { it.name == newValue }
-                if (profile != null) {
-                    // Load the profile into the login fields so they stay truthful.
-                    preferences.edit()
-                        .putString(PREF_LOGIN_MODE, profile.mode)
-                        .putString(PREF_LOGIN_LINK, profile.link)
-                        .putString(PREF_SERVER, profile.server)
-                        .putString(PREF_USERNAME, profile.username)
-                        .putString(PREF_PASSWORD, profile.password)
-                        .apply()
-                    clearCache()
-                    safeUi {
-                        linkPref.summary = linkSummary(profile.link)
-                        serverPref.summary = profile.server.ifBlank { "Not set — e.g. http://host:8080" }
-                        usernamePref.summary = profile.username.ifBlank { "Not set" }
-                        passwordPref.summary = if (profile.password.isEmpty()) "Not set" else "••••••••"
+        val profilePref =
+            ListPreference(context).apply {
+                key = PREF_ACTIVE_PROFILE
+                title = "Active playlist"
+                summary = "%s"
+                val all = profiles()
+                entries = all.map { it.name }.toTypedArray()
+                entryValues = entries
+                setDefaultValue(activeProfile()?.name)
+                setOnPreferenceChangeListener { _, newValue ->
+                    val profile = profiles().firstOrNull { it.name == newValue }
+                    if (profile != null) {
+                        // Load the profile into the login fields so they stay truthful.
+                        preferences
+                            .edit()
+                            .putString(PREF_LOGIN_MODE, profile.mode)
+                            .putString(PREF_LOGIN_LINK, profile.link)
+                            .putString(PREF_SERVER, profile.server)
+                            .putString(PREF_USERNAME, profile.username)
+                            .putString(PREF_PASSWORD, profile.password)
+                            .apply()
+                        clearCache()
+                        safeUi {
+                            linkPref.summary = linkSummary(profile.link)
+                            serverPref.summary = profile.server.ifBlank { "Not set — e.g. http://host:8080" }
+                            usernamePref.summary = profile.username.ifBlank { "Not set" }
+                            passwordPref.summary = if (profile.password.isEmpty()) "Not set" else "••••••••"
+                        }
+                        applyVisibility(profile.mode, safe = true)
+                        mainHandler.postDelayed({ refreshAccountStatus(statusPref, expiryPref, connectionsPref) }, 350L)
                     }
-                    applyVisibility(profile.mode, safe = true)
-                    mainHandler.postDelayed({ refreshAccountStatus(statusPref, expiryPref, connectionsPref) }, 350L)
+                    true
                 }
-                true
+                screen.addPreference(this)
             }
-            screen.addPreference(this)
-        }
         var newProfileName = ""
         EditTextPreference(context).apply {
             key = PREF_NEW_PROFILE_NAME
@@ -348,6 +371,7 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
             }
             screen.addPreference(this)
         }
+
         fun refreshProfileEntries() {
             val all = profiles()
             safeUi {
@@ -356,54 +380,64 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
                 profilePref.value = activeProfile()?.name
             }
         }
-        screen.addPreference(makePreference(
-            context, "Save login as playlist",
-            "Saves the login above under the new playlist name and switches to it",
-            clickable = true,
-        ).apply {
-            setOnPreferenceClickListener {
-                val name = newProfileName.ifBlank {
-                    preferences.getString(PREF_NEW_PROFILE_NAME, "")?.trim().orEmpty()
+        screen.addPreference(
+            makePreference(
+                context,
+                "Save login as playlist",
+                "Saves the login above under the new playlist name and switches to it",
+                clickable = true,
+            ).apply {
+                setOnPreferenceClickListener {
+                    val name =
+                        newProfileName.ifBlank {
+                            preferences.getString(PREF_NEW_PROFILE_NAME, "")?.trim().orEmpty()
+                        }
+                    if (name.isNotBlank()) {
+                        val profile =
+                            Profile(
+                                name = name,
+                                mode = preferences.getString(PREF_LOGIN_MODE, MODE_LINK) ?: MODE_LINK,
+                                link = preferences.getString(PREF_LOGIN_LINK, "") ?: "",
+                                server = preferences.getString(PREF_SERVER, "") ?: "",
+                                username = preferences.getString(PREF_USERNAME, "") ?: "",
+                                password = preferences.getString(PREF_PASSWORD, "") ?: "",
+                            )
+                        preferences
+                            .edit()
+                            .putString(PREF_PROFILES, ProfileStore.encode(ProfileStore.upsert(profiles(), profile)))
+                            .putString(PREF_ACTIVE_PROFILE, name)
+                            .apply()
+                        clearCache()
+                        refreshProfileEntries()
+                        refreshAccountStatus(statusPref, expiryPref, connectionsPref)
+                    }
+                    true
                 }
-                if (name.isNotBlank()) {
-                    val profile = Profile(
-                        name = name,
-                        mode = preferences.getString(PREF_LOGIN_MODE, MODE_LINK) ?: MODE_LINK,
-                        link = preferences.getString(PREF_LOGIN_LINK, "") ?: "",
-                        server = preferences.getString(PREF_SERVER, "") ?: "",
-                        username = preferences.getString(PREF_USERNAME, "") ?: "",
-                        password = preferences.getString(PREF_PASSWORD, "") ?: "",
-                    )
-                    preferences.edit()
-                        .putString(PREF_PROFILES, ProfileStore.encode(ProfileStore.upsert(profiles(), profile)))
-                        .putString(PREF_ACTIVE_PROFILE, name)
-                        .apply()
-                    clearCache()
-                    refreshProfileEntries()
-                    refreshAccountStatus(statusPref, expiryPref, connectionsPref)
+            },
+        )
+        screen.addPreference(
+            makePreference(
+                context,
+                "Delete active playlist",
+                "Removes the active playlist; the login fields keep their values",
+                clickable = true,
+            ).apply {
+                setOnPreferenceClickListener {
+                    val active = activeProfile()
+                    if (active != null) {
+                        val remaining = ProfileStore.remove(profiles(), active.name)
+                        preferences
+                            .edit()
+                            .putString(PREF_PROFILES, ProfileStore.encode(remaining))
+                            .putString(PREF_ACTIVE_PROFILE, remaining.firstOrNull()?.name)
+                            .apply()
+                        clearCache()
+                        refreshProfileEntries()
+                    }
+                    true
                 }
-                true
-            }
-        })
-        screen.addPreference(makePreference(
-            context, "Delete active playlist",
-            "Removes the active playlist; the login fields keep their values",
-            clickable = true,
-        ).apply {
-            setOnPreferenceClickListener {
-                val active = activeProfile()
-                if (active != null) {
-                    val remaining = ProfileStore.remove(profiles(), active.name)
-                    preferences.edit()
-                        .putString(PREF_PROFILES, ProfileStore.encode(remaining))
-                        .putString(PREF_ACTIVE_PROFILE, remaining.firstOrNull()?.name)
-                        .apply()
-                    clearCache()
-                    refreshProfileEntries()
-                }
-                true
-            }
-        })
+            },
+        )
 
         // ---- Browsing ----
         header("Browsing")
@@ -412,13 +446,17 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
             title = "Group duplicates"
             summary = "Same movie in several qualities/languages becomes one entry with version choices"
             setDefaultValue(true)
-            setOnPreferenceChangeListener { _, _ -> clearCache(); true }
+            setOnPreferenceChangeListener { _, _ ->
+                clearCache()
+                true
+            }
             screen.addPreference(this)
         }
 
         // ---- Parental control ----
         header("Parental control")
         lateinit var parentalSummaryPref: Preference
+
         fun parentalSummary(): String = when {
             preferences.getString(PREF_PIN_HASH, null) == null -> "No PIN set"
             !preferences.getBoolean(PREF_PARENTAL_ENABLED, false) -> "PIN set, hiding is off"
@@ -450,7 +488,8 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
                 val pin = (newValue as? String)?.trim().orEmpty()
                 if (PinLogic.isValidPin(pin)) {
                     val salt = System.nanoTime().toString()
-                    preferences.edit()
+                    preferences
+                        .edit()
                         .putString(PREF_PIN_SALT, salt)
                         .putString(PREF_PIN_HASH, PinLogic.hash(pin, salt))
                         .remove(PREF_PIN_ENTRY)
@@ -487,18 +526,24 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
             }
             screen.addPreference(this)
         }
-        screen.addPreference(makePreference(
-            context, "Lock now", "Hide adult categories again", clickable = true,
-        ).apply {
-            setOnPreferenceClickListener {
-                parentalUnlocked = false
-                clearCache()
-                safeUi { parentalSummaryPref.summary = parentalSummary() }
-                true
-            }
-        })
-        parentalSummaryPref = makePreference(context, "Parental status", parentalSummary())
-            .also { screen.addPreference(it) }
+        screen.addPreference(
+            makePreference(
+                context,
+                "Lock now",
+                "Hide adult categories again",
+                clickable = true,
+            ).apply {
+                setOnPreferenceClickListener {
+                    parentalUnlocked = false
+                    clearCache()
+                    safeUi { parentalSummaryPref.summary = parentalSummary() }
+                    true
+                }
+            },
+        )
+        parentalSummaryPref =
+            makePreference(context, "Parental status", parentalSummary())
+                .also { screen.addPreference(it) }
 
         // ---- Connection status ----
         header("Connection status")
@@ -511,28 +556,22 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         header("About")
         screen.addPreference(
             makePreference(
-                context, "Extreme IPTV",
-                "Movies and series only — no live TV. Version 16.5. " +
-                    "Credentials stay on this device and are never logged.",
+                context,
+                "Extreme IPTV",
+                "Movies and series only — no live TV. " +
+                    "Your login is only sent to your own provider.",
             ),
         )
     }
 
-    /**
-     * Real androidx Preference/PreferenceCategory need a Context constructor, which the
-     * compile-time stub does not declare — create them reflectively so it works at runtime.
-     */
     private fun makePreference(
-        context: Context, title: String, summary: String?,
-        category: Boolean = false, clickable: Boolean = false,
+        context: Context,
+        title: String,
+        summary: String?,
+        category: Boolean = false,
+        clickable: Boolean = false,
     ): Preference {
-        val clazz = try {
-            if (category) Class.forName("androidx.preference.PreferenceCategory")
-            else Class.forName("androidx.preference.Preference")
-        } catch (e: Exception) {
-            Class.forName("androidx.preference.Preference")
-        }
-        val pref = clazz.getConstructor(Context::class.java).newInstance(context) as Preference
+        val pref: Preference = if (category) PreferenceCategory(context) else Preference(context)
         pref.title = title
         if (summary != null) pref.summary = summary
         pref.setEnabled(clickable)
@@ -540,7 +579,11 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
     }
 
     /** Fetches user_info (expiry/status/connections) off the UI thread; cached 5 min. */
-    private fun refreshAccountStatus(statusPref: Preference, expiryPref: Preference, connectionsPref: Preference) {
+    private fun refreshAccountStatus(
+        statusPref: Preference,
+        expiryPref: Preference,
+        connectionsPref: Preference,
+    ) {
         val creds = credentials()
         if (creds == null) {
             safeUi {
@@ -562,24 +605,31 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         safeUi { statusPref.summary = "Checking ${creds.server}…" }
         Thread {
             try {
-                val root = fetchJson(creds, null) as? JSONObject
-                    ?: throw Exception("Unexpected response from server")
-                val ui = root.optJSONObject("user_info")
-                    ?: throw Exception("Server did not return account info — check your login")
+                val root =
+                    fetchJson(creds, null) as? JSONObject
+                        ?: throw Exception("Unexpected response from server")
+                val ui =
+                    root.optJSONObject("user_info")
+                        ?: throw Exception("Server did not return account info — check your login")
                 if (ui.opt("auth")?.toString() != "1") {
                     throw Exception("Login rejected by the server — check username and password")
                 }
-                fun longOrNull(name: String): Long? =
-                    ui.opt(name)?.toString()?.toLongOrNull()?.takeIf { it > 0 }
-                val info = AccountInfo(
-                    username = ui.optString("username").takeIf { it.isNotBlank() },
-                    status = ui.optString("status").takeIf { it.isNotBlank() },
-                    expDateSeconds = longOrNull("exp_date"),
-                    isTrial = ui.opt("is_trial")?.toString() == "1",
-                    activeConnections = ui.opt("active_cons")?.toString(),
-                    maxConnections = ui.opt("max_connections")?.toString(),
-                    createdAtSeconds = longOrNull("created_at"),
-                )
+
+                fun longOrNull(name: String): Long? = ui
+                    .opt(name)
+                    ?.toString()
+                    ?.toLongOrNull()
+                    ?.takeIf { it > 0 }
+                val info =
+                    AccountInfo(
+                        username = ui.optString("username").takeIf { it.isNotBlank() },
+                        status = ui.optString("status").takeIf { it.isNotBlank() },
+                        expDateSeconds = longOrNull("exp_date"),
+                        isTrial = ui.opt("is_trial")?.toString() == "1",
+                        activeConnections = ui.opt("active_cons")?.toString(),
+                        maxConnections = ui.opt("max_connections")?.toString(),
+                        createdAtSeconds = longOrNull("created_at"),
+                    )
                 synchronized(cacheLock) { accountCached = Triple(key, System.currentTimeMillis(), info) }
                 showAccount(info, statusPref, expiryPref, connectionsPref)
                 // Warm provider categories now (small, fast) so the filter list is
@@ -596,7 +646,12 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         }.start()
     }
 
-    private fun showAccount(info: AccountInfo, statusPref: Preference, expiryPref: Preference, connectionsPref: Preference) {
+    private fun showAccount(
+        info: AccountInfo,
+        statusPref: Preference,
+        expiryPref: Preference,
+        connectionsPref: Preference,
+    ) {
         // May be called from the fetch thread; safeUi posts to main, deferred past layout.
         val status = AccountInfoFormatter.formatStatus(info)
         val expiry = AccountInfoFormatter.formatExpiry(info.expDateSeconds) + ExpiryWarning.settingsSuffix(info.expDateSeconds)
@@ -610,25 +665,48 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
 
     // ------------------------------------------------------------------ API
 
-    private fun apiUrl(creds: XtreamCredentials, action: String?, extra: Map<String, String> = emptyMap()): String {
-        val sb = StringBuilder(creds.server)
-            .append("/player_api.php?username=").append(enc(creds.username))
-            .append("&password=").append(enc(creds.password))
+    private fun apiUrl(
+        creds: XtreamCredentials,
+        action: String?,
+        extra: Map<String, String> = emptyMap(),
+    ): String {
+        val sb =
+            StringBuilder(creds.server)
+                .append("/player_api.php?username=")
+                .append(enc(creds.username))
+                .append("&password=")
+                .append(enc(creds.password))
         if (action != null) sb.append("&action=").append(action)
-        extra.forEach { (k, v) -> sb.append('&').append(k).append('=').append(enc(v)) }
+        extra.forEach { (k, v) ->
+            sb
+                .append('&')
+                .append(k)
+                .append('=')
+                .append(enc(v))
+        }
         return sb.toString()
     }
 
-    private fun fetchJson(creds: XtreamCredentials, action: String?, extra: Map<String, String> = emptyMap()): Any {
-        val request = Request.Builder()
-            .url(apiUrl(creds, action, extra))
-            .header("User-Agent", USER_AGENT)
-            .build()
+    private fun fetchJson(
+        creds: XtreamCredentials,
+        action: String?,
+        extra: Map<String, String> = emptyMap(),
+    ): Any {
+        val request =
+            Request
+                .Builder()
+                .url(apiUrl(creds, action, extra))
+                .header("User-Agent", USER_AGENT)
+                .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 throw Exception("Xtream server answered HTTP ${response.code}. Check the server address in extension settings.")
             }
-            val body = response.body?.string()?.trim().orEmpty()
+            val body =
+                response.body
+                    ?.string()
+                    ?.trim()
+                    .orEmpty()
             if (body.isEmpty()) throw Exception("Xtream server returned an empty response.")
             return when {
                 body.startsWith("[") -> JSONArray(body)
@@ -639,25 +717,30 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
     }
 
     private fun checkAuth(creds: XtreamCredentials) {
-        val root = fetchJson(creds, null) as? JSONObject
-            ?: throw Exception("Unexpected response from Xtream server. Check your login details.")
+        val root =
+            fetchJson(creds, null) as? JSONObject
+                ?: throw Exception("Unexpected response from Xtream server. Check your login details.")
         val userInfo = root.optJSONObject("user_info")
         val auth = userInfo?.opt("auth")?.toString()
         if (auth != "1") {
             throw Exception("Xtream login was rejected by the server. Check your username and password in extension settings.")
         }
         if (userInfo != null) {
-            fun longOrNull(name: String): Long? =
-                userInfo.opt(name)?.toString()?.toLongOrNull()?.takeIf { it > 0 }
-            val info = AccountInfo(
-                username = userInfo.optString("username").takeIf { it.isNotBlank() },
-                status = userInfo.optString("status").takeIf { it.isNotBlank() },
-                expDateSeconds = longOrNull("exp_date"),
-                isTrial = userInfo.opt("is_trial")?.toString() == "1",
-                activeConnections = userInfo.opt("active_cons")?.toString(),
-                maxConnections = userInfo.opt("max_connections")?.toString(),
-                createdAtSeconds = longOrNull("created_at"),
-            )
+            fun longOrNull(name: String): Long? = userInfo
+                .opt(name)
+                ?.toString()
+                ?.toLongOrNull()
+                ?.takeIf { it > 0 }
+            val info =
+                AccountInfo(
+                    username = userInfo.optString("username").takeIf { it.isNotBlank() },
+                    status = userInfo.optString("status").takeIf { it.isNotBlank() },
+                    expDateSeconds = longOrNull("exp_date"),
+                    isTrial = userInfo.opt("is_trial")?.toString() == "1",
+                    activeConnections = userInfo.opt("active_cons")?.toString(),
+                    maxConnections = userInfo.opt("max_connections")?.toString(),
+                    createdAtSeconds = longOrNull("created_at"),
+                )
             synchronized(cacheLock) {
                 accountCached = Triple(creds.server + "|" + creds.username, System.currentTimeMillis(), info)
             }
@@ -670,7 +753,11 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
 
     // ------------------------------------------------------------------ catalogue cache
 
-    private data class Category(val id: String, val name: String, val count: Int = -1)
+    private data class Category(
+        val id: String,
+        val name: String,
+        val count: Int = -1,
+    )
 
     private data class Item(
         val id: String,
@@ -700,6 +787,7 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         val normalizedById: Map<String, String> by lazy {
             (movies + series).associate { (if (it.isSeries) "s" else "m") + it.id to TitleNormalizer.normalize(it.title) }
         }
+
         fun normalized(item: Item): String =
             normalizedById[(if (item.isSeries) "s" else "m") + item.id] ?: TitleNormalizer.normalize(item.title)
     }
@@ -741,7 +829,7 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
     }
 
     private fun diskCacheFile(creds: XtreamCredentials): File? = try {
-        val dir = Injekt.get<Application>().filesDir
+        val dir = applicationContext.filesDir
         File(dir, "extremeiptv_catalogue_" + CatalogueCache.cacheKey(creds.server, creds.username) + ".txt")
     } catch (e: Exception) {
         null
@@ -751,12 +839,14 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         val file = diskCacheFile(creds) ?: return null
         return try {
             if (!file.exists() || file.length() > CatalogueCache.MAX_BYTES) return null
-            val parsed = CatalogueCache.deserialize(file.readText()) ?: run {
-                file.delete() // corrupt cache: drop it, refetch from network
-                return null
-            }
+            val parsed =
+                CatalogueCache.deserialize(file.readText()) ?: run {
+                    file.delete() // corrupt cache: drop it, refetch from network
+                    return null
+                }
             Catalogue(
-                creds.server + "|" + creds.username, parsed.fetchedAt,
+                creds.server + "|" + creds.username,
+                parsed.fetchedAt,
                 parsed.movieCategories.map { Category(it.id, it.name, it.count) },
                 parsed.seriesCategories.map { Category(it.id, it.name, it.count) },
                 parsed.movies.map { it.toItem() },
@@ -768,27 +858,53 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
     }
 
     private fun CatalogueCache.CachedItem.toItem(): Item = Item(
-        id, title, poster, categoryIds, added, isSeries, rating, plot, genre,
-        cast, director, releaseDate, containerExtension,
+        id,
+        title,
+        poster,
+        categoryIds,
+        added,
+        isSeries,
+        rating,
+        plot,
+        genre,
+        cast,
+        director,
+        releaseDate,
+        containerExtension,
     )
 
-    private fun storeDiskCatalogue(creds: XtreamCredentials, cat: Catalogue) {
+    private fun storeDiskCatalogue(
+        creds: XtreamCredentials,
+        cat: Catalogue,
+    ) {
         try {
             val file = diskCacheFile(creds) ?: return
+
             fun item(it: Item) = CatalogueCache.CachedItem(
-                it.id, it.title, it.poster, it.categoryIds, it.added, it.isSeries,
-                it.rating, it.plot, it.genre, it.cast, it.director, it.releaseDate,
+                it.id,
+                it.title,
+                it.poster,
+                it.categoryIds,
+                it.added,
+                it.isSeries,
+                it.rating,
+                it.plot,
+                it.genre,
+                it.cast,
+                it.director,
+                it.releaseDate,
                 it.containerExtension,
             )
-            val text = CatalogueCache.serialize(
-                CatalogueCache.CachedCatalogue(
-                    cat.fetchedAt,
-                    cat.movieCategories.map { CatalogueCache.CachedCategory(it.id, it.name, it.count) },
-                    cat.seriesCategories.map { CatalogueCache.CachedCategory(it.id, it.name, it.count) },
-                    cat.movies.map { item(it) },
-                    cat.series.map { item(it) },
-                ),
-            )
+            val text =
+                CatalogueCache.serialize(
+                    CatalogueCache.CachedCatalogue(
+                        cat.fetchedAt,
+                        cat.movieCategories.map { CatalogueCache.CachedCategory(it.id, it.name, it.count) },
+                        cat.seriesCategories.map { CatalogueCache.CachedCategory(it.id, it.name, it.count) },
+                        cat.movies.map { item(it) },
+                        cat.series.map { item(it) },
+                    ),
+                )
             if (text.length <= CatalogueCache.MAX_BYTES) {
                 val tmp = File(file.parent, file.name + ".tmp")
                 tmp.writeText(text)
@@ -809,58 +925,64 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
 
         val (movieCats, seriesCats) = fetchCategories(creds)
 
-        val movies = (fetchJson(creds, "get_vod_streams") as? JSONArray)?.let { arr ->
-            (0 until arr.length()).mapNotNull { i ->
-                val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                val id = o.opt("stream_id")?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                Item(
-                    id = id,
-                    title = o.optString("name").ifBlank { "Movie $id" },
-                    poster = o.optString("stream_icon").takeIf { it.isNotBlank() }
-                        ?: o.optString("cover_big").takeIf { it.isNotBlank() }
-                        ?: o.optJSONArray("backdrop_path")?.optString(0)?.takeIf { it.isNotBlank() },
-                    categoryIds = categoryIdsOf(o),
-                    added = o.optString("added").toLongOrNull() ?: 0L,
-                    isSeries = false,
-                    rating = o.opt("rating")?.toString()?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 },
-                    // Real providers send full movie metadata in the catalogue;
-                    // keep it so browse/library details aren't empty pre-fetch.
-                    plot = o.optString("plot").takeIf { it.isNotBlank() },
-                    genre = o.optString("genre").takeIf { it.isNotBlank() },
-                    cast = o.optString("cast").takeIf { it.isNotBlank() },
-                    director = o.optString("director").takeIf { it.isNotBlank() },
-                    releaseDate = o.optString("release_date").takeIf { it.isNotBlank() }
-                        ?: o.optString("releaseDate").takeIf { it.isNotBlank() },
-                    containerExtension = o.optString("container_extension").takeIf { it.isNotBlank() },
-                )
-            }
-        } ?: emptyList()
+        val movies =
+            (fetchJson(creds, "get_vod_streams") as? JSONArray)?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val id = o.opt("stream_id")?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    Item(
+                        id = id,
+                        title = o.optString("name").ifBlank { "Movie $id" },
+                        poster =
+                            o.optString("stream_icon").takeIf { it.isNotBlank() }
+                                ?: o.optString("cover_big").takeIf { it.isNotBlank() }
+                                ?: o.optJSONArray("backdrop_path")?.optString(0)?.takeIf { it.isNotBlank() },
+                        categoryIds = categoryIdsOf(o),
+                        added = o.optString("added").toLongOrNull() ?: 0L,
+                        isSeries = false,
+                        rating = o.opt("rating")?.toString()?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 },
+                        // Real providers send full movie metadata in the catalogue;
+                        // keep it so browse/library details aren't empty pre-fetch.
+                        plot = o.optString("plot").takeIf { it.isNotBlank() },
+                        genre = o.optString("genre").takeIf { it.isNotBlank() },
+                        cast = o.optString("cast").takeIf { it.isNotBlank() },
+                        director = o.optString("director").takeIf { it.isNotBlank() },
+                        releaseDate =
+                            o.optString("release_date").takeIf { it.isNotBlank() }
+                                ?: o.optString("releaseDate").takeIf { it.isNotBlank() },
+                        containerExtension = o.optString("container_extension").takeIf { it.isNotBlank() },
+                    )
+                }
+            } ?: emptyList()
 
-        val series = (fetchJson(creds, "get_series") as? JSONArray)?.let { arr ->
-            (0 until arr.length()).mapNotNull { i ->
-                val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                val id = o.opt("series_id")?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                Item(
-                    id = id,
-                    title = o.optString("name").ifBlank { "Series $id" },
-                    poster = o.optString("cover").takeIf { it.isNotBlank() }
-                        ?: o.optString("stream_icon").takeIf { it.isNotBlank() }
-                        ?: o.optString("cover_big").takeIf { it.isNotBlank() }
-                        ?: o.optJSONArray("backdrop_path")?.optString(0)?.takeIf { it.isNotBlank() },
-                    categoryIds = categoryIdsOf(o),
-                    added = o.optString("last_modified").toLongOrNull() ?: 0L,
-                    isSeries = true,
-                    rating = o.opt("rating")?.toString()?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 },
-                    plot = o.optString("plot").takeIf { it.isNotBlank() },
-                    genre = o.optString("genre").takeIf { it.isNotBlank() },
-                    cast = o.optString("cast").takeIf { it.isNotBlank() },
-                    director = o.optString("director").takeIf { it.isNotBlank() },
-                    releaseDate = o.optString("releaseDate").takeIf { it.isNotBlank() }
-                        ?: o.optString("release_date").takeIf { it.isNotBlank() },
-                    containerExtension = null,
-                )
-            }
-        } ?: emptyList()
+        val series =
+            (fetchJson(creds, "get_series") as? JSONArray)?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val id = o.opt("series_id")?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    Item(
+                        id = id,
+                        title = o.optString("name").ifBlank { "Series $id" },
+                        poster =
+                            o.optString("cover").takeIf { it.isNotBlank() }
+                                ?: o.optString("stream_icon").takeIf { it.isNotBlank() }
+                                ?: o.optString("cover_big").takeIf { it.isNotBlank() }
+                                ?: o.optJSONArray("backdrop_path")?.optString(0)?.takeIf { it.isNotBlank() },
+                        categoryIds = categoryIdsOf(o),
+                        added = o.optString("last_modified").toLongOrNull() ?: 0L,
+                        isSeries = true,
+                        rating = o.opt("rating")?.toString()?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 },
+                        plot = o.optString("plot").takeIf { it.isNotBlank() },
+                        genre = o.optString("genre").takeIf { it.isNotBlank() },
+                        cast = o.optString("cast").takeIf { it.isNotBlank() },
+                        director = o.optString("director").takeIf { it.isNotBlank() },
+                        releaseDate =
+                            o.optString("releaseDate").takeIf { it.isNotBlank() }
+                                ?: o.optString("release_date").takeIf { it.isNotBlank() },
+                        containerExtension = null,
+                    )
+                }
+            } ?: emptyList()
 
         val result = Catalogue(key, System.currentTimeMillis(), movieCats, seriesCats, movies, series)
         synchronized(cacheLock) { cached = result }
@@ -870,20 +992,29 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
     }
 
     /** If auth/catalogue fetch fails and the account is expired/expiring, say so. */
-    private fun expiryAwareError(creds: XtreamCredentials, cause: Exception): Exception {
+    private fun expiryAwareError(
+        creds: XtreamCredentials,
+        cause: Exception,
+    ): Exception {
         val info = synchronized(cacheLock) { accountCached?.takeIf { it.first == creds.server + "|" + creds.username }?.third }
         val level = ExpiryWarning.level(info?.expDateSeconds)
         return when (level) {
-            ExpiryWarning.Level.EXPIRED -> Exception(
-                "Your Xtream account has expired (" +
-                    AccountInfoFormatter.formatExpiry(info?.expDateSeconds) +
-                    "). Renew with your provider, then update the login in extension settings.",
-            )
-            ExpiryWarning.Level.URGENT -> Exception(
-                "Catalogue could not load and your Xtream account expires within 3 days (" +
-                    AccountInfoFormatter.formatExpiry(info?.expDateSeconds) + "). " + (cause.message ?: ""),
-            )
-            else -> cause
+            ExpiryWarning.Level.EXPIRED -> {
+                Exception(
+                    "Your Xtream account has expired (" +
+                        AccountInfoFormatter.formatExpiry(info?.expDateSeconds) +
+                        "). Renew with your provider, then update the login in extension settings.",
+                )
+            }
+            ExpiryWarning.Level.URGENT -> {
+                Exception(
+                    "Catalogue could not load and your Xtream account expires within 3 days (" +
+                        AccountInfoFormatter.formatExpiry(info?.expDateSeconds) + "). " + (cause.message ?: ""),
+                )
+            }
+            else -> {
+                cause
+            }
         }
     }
 
@@ -904,9 +1035,12 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         initialized = false
     }
 
-    private inner class Entry(val variants: List<Item>) {
+    private inner class Entry(
+        val variants: List<Item>,
+    ) {
         val first: Item get() = variants.first()
         val isGroup: Boolean get() = variants.size > 1
+
         fun toSAnime(): SAnime {
             if (!isGroup) return first.toSAnime()
             val key = TitleNormalizer.groupKey(first.title, first.isSeries, first.releaseDate?.take(4))
@@ -947,21 +1081,29 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         return groups.values.map { Entry(it) }
     }
 
-    private fun findGroup(cat: Catalogue, encodedKey: String): List<Item> {
+    private fun findGroup(
+        cat: Catalogue,
+        encodedKey: String,
+    ): List<Item> {
         val key = URLDecoder.decode(encodedKey, "UTF-8")
         val pool = if (key.startsWith("s:")) cat.series else cat.movies
         return pool.filter { TitleNormalizer.groupKey(it.title, it.isSeries, it.releaseDate?.take(4)) == key }
     }
 
-    private fun paginateEntries(entries: List<Entry>, page: Int): AnimesPage {
+    private fun paginateEntries(
+        entries: List<Entry>,
+        page: Int,
+    ): AnimesPage {
         val from = (page - 1) * PAGE_SIZE
         if (from >= entries.size) return AnimesPage(emptyList(), false)
         val slice = entries.subList(from, minOf(from + PAGE_SIZE, entries.size))
         return AnimesPage(slice.map { it.toSAnime() }, from + PAGE_SIZE < entries.size)
     }
 
-    private fun paginate(items: List<Item>, page: Int): AnimesPage =
-        paginateEntries(items.map { Entry(listOf(it)) }, page)
+    private fun paginate(
+        items: List<Item>,
+        page: Int,
+    ): AnimesPage = paginateEntries(items.map { Entry(listOf(it)) }, page)
 
     // ------------------------------------------------------------------ browse / search
 
@@ -974,7 +1116,11 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
     /** Latest = recently added by the provider (added / last_modified), newest first. */
     override suspend fun getLatestUpdates(page: Int): AnimesPage = getPopularAnime(page)
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+    override suspend fun getSearchAnime(
+        page: Int,
+        query: String,
+        filters: AnimeFilterList,
+    ): AnimesPage {
         val cat = catalogue()
         var type = TYPE_ALL
         var movieCategory: String? = null
@@ -991,52 +1137,56 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
                 else -> Unit
             }
         }
-        var items: List<Item> = when (type) {
-            TYPE_MOVIES -> cat.movies
-            TYPE_SERIES -> cat.series
-            else -> cat.movies + cat.series
-        }
+        var items: List<Item> =
+            when (type) {
+                TYPE_MOVIES -> cat.movies
+                TYPE_SERIES -> cat.series
+                else -> cat.movies + cat.series
+            }
         // A chosen provider category narrows to that kind + category; choosing both
         // a movie and a series category shows the union of the two.
         if (movieCategory != null || seriesCategory != null) {
-            items = items.filter { item ->
-                (movieCategory != null && !item.isSeries && movieCategory in item.categoryIds) ||
-                    (seriesCategory != null && item.isSeries && seriesCategory in item.categoryIds)
-            }
+            items =
+                items.filter { item ->
+                    (movieCategory != null && !item.isSeries && movieCategory in item.categoryIds) ||
+                        (seriesCategory != null && item.isSeries && seriesCategory in item.categoryIds)
+                }
         }
         items = visibleItems(cat, items)
         if (recentlyAddedOnly) {
             val cutoff = System.currentTimeMillis() / 1000 - 30L * 24 * 60 * 60
             items = items.filter { it.added >= cutoff }
         }
-        val ordered: List<Item> = if (query.isNotBlank()) {
-            // Indexed fuzzy search: normalized titles cached per catalogue,
-            // exact > prefix > token > subsequence > typo-tolerant.
-            val normalized = items.map { cat.normalized(it) }
-            val ranked = FuzzySearch.rank(query, normalized, items.map { it.added })
-            ranked.map { items[it] }
-        } else {
-            when (sort) {
-                SORT_TITLE -> items.sortedBy { cat.normalized(it) }
-                SORT_RATING -> items.sortedByDescending { it.rating?.toDoubleOrNull() ?: 0.0 }
-                else -> items.sortedByDescending { it.added }
+        val ordered: List<Item> =
+            if (query.isNotBlank()) {
+                // Indexed fuzzy search: normalized titles cached per catalogue,
+                // exact > prefix > token > subsequence > typo-tolerant.
+                val normalized = items.map { cat.normalized(it) }
+                val ranked = FuzzySearch.rank(query, normalized, items.map { it.added })
+                ranked.map { items[it] }
+            } else {
+                when (sort) {
+                    SORT_TITLE -> items.sortedBy { cat.normalized(it) }
+                    SORT_RATING -> items.sortedByDescending { it.rating?.toDoubleOrNull() ?: 0.0 }
+                    else -> items.sortedByDescending { it.added }
+                }
             }
-        }
         return paginateEntries(groupEntries(ordered), page)
     }
 
-    private class SortFilter : AnimeFilter.Select<String>(
-        "Sort by",
-        arrayOf(SORT_RECENT, SORT_TITLE, SORT_RATING),
-    )
+    private class SortFilter :
+        AnimeFilter.Select<String>(
+            "Sort by",
+            arrayOf(SORT_RECENT, SORT_TITLE, SORT_RATING),
+        )
 
-    private class RecentlyAddedFilter :
-        AnimeFilter.CheckBox("Recently added (last 30 days)", false)
+    private class RecentlyAddedFilter : AnimeFilter.CheckBox("Recently added (last 30 days)", false)
 
-    private class TypeFilter : AnimeFilter.Select<String>(
-        "Type",
-        arrayOf(TYPE_ALL, TYPE_MOVIES, TYPE_SERIES),
-    )
+    private class TypeFilter :
+        AnimeFilter.Select<String>(
+            "Type",
+            arrayOf(TYPE_ALL, TYPE_MOVIES, TYPE_SERIES),
+        )
 
     /** Provider category filter: display "Name (count)", remember the provider category_id. */
     private open class CategoryFilter(
@@ -1044,21 +1194,28 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         categories: List<Category>,
         items: List<Item>,
     ) : AnimeFilter.Select<String>(
-        title,
-        arrayOf(ALL_CATEGORIES) + categories.map { cat ->
-            val count = if (items.isNotEmpty()) items.count { cat.id in it.categoryIds } else cat.count
-            if (count > 0) "${cat.name} ($count)" else cat.name
-        }.toTypedArray(),
-    ) {
+            title,
+            arrayOf(ALL_CATEGORIES) +
+                categories
+                    .map { cat ->
+                        val count = if (items.isNotEmpty()) items.count { cat.id in it.categoryIds } else cat.count
+                        if (count > 0) "${cat.name} ($count)" else cat.name
+                    }.toTypedArray(),
+        ) {
         private val ids: List<String?> = listOf(null) + categories.map { it.id }
+
         fun selectedCategoryId(): String? = ids.getOrNull(state)
     }
 
-    private class MovieCategoryFilter(categories: List<Category>, items: List<Item>) :
-        CategoryFilter("Movie category (from provider)", categories, items)
+    private class MovieCategoryFilter(
+        categories: List<Category>,
+        items: List<Item>,
+    ) : CategoryFilter("Movie category (from provider)", categories, items)
 
-    private class SeriesCategoryFilter(categories: List<Category>, items: List<Item>) :
-        CategoryFilter("Series category (from provider)", categories, items)
+    private class SeriesCategoryFilter(
+        categories: List<Category>,
+        items: List<Item>,
+    ) : CategoryFilter("Series category (from provider)", categories, items)
 
     override fun getFilterList(): AnimeFilterList {
         // AniZen snapshots this list when the browse screen is created, often
@@ -1084,12 +1241,15 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         return AnimeFilterList(
             AnimeFilter.Header(
                 when {
-                    creds == null ->
+                    creds == null -> {
                         "Movies and series only — no live TV. Add your Xtream login in extension settings first."
-                    movieCats.isEmpty() && seriesCats.isEmpty() ->
+                    }
+                    movieCats.isEmpty() && seriesCats.isEmpty() -> {
                         "Movies and series only — no live TV. Provider categories are loading; reopen this source in a moment."
-                    else ->
+                    }
+                    else -> {
                         "Movies and series only — no live TV. Categories are your provider's own."
+                    }
                 },
             ),
             TypeFilter(),
@@ -1115,8 +1275,11 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         if (movieCats.isEmpty() && seriesCats.isEmpty()) return
         val cat = synchronized(cacheLock) { cached }
         storeCategories(
-            creds.server + "|" + creds.username, movieCats, seriesCats,
-            cat?.movies ?: emptyList(), cat?.series ?: emptyList(),
+            creds.server + "|" + creds.username,
+            movieCats,
+            seriesCats,
+            cat?.movies ?: emptyList(),
+            cat?.series ?: emptyList(),
         )
     }
 
@@ -1128,7 +1291,10 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         movies: List<Item>,
         series: List<Item>,
     ) {
-        fun encode(cats: List<Category>, items: List<Item>): String {
+        fun encode(
+            cats: List<Category>,
+            items: List<Item>,
+        ): String {
             val arr = JSONArray()
             cats.forEach { cat ->
                 val count = if (items.isNotEmpty()) items.count { cat.id in it.categoryIds } else cat.count
@@ -1136,7 +1302,8 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
             }
             return arr.toString()
         }
-        preferences.edit()
+        preferences
+            .edit()
             .putString(PREF_CATEGORIES_KEY, key.hashCode().toString())
             .putString(PREF_MOVIE_CATEGORIES, encode(movieCats, movies))
             .putString(PREF_SERIES_CATEGORIES, encode(seriesCats, series))
@@ -1146,6 +1313,7 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
     private fun loadStoredCategories(creds: XtreamCredentials): Pair<List<Category>, List<Category>>? {
         val key = creds.server + "|" + creds.username
         if (preferences.getString(PREF_CATEGORIES_KEY, null) != key.hashCode().toString()) return null
+
         fun decode(raw: String?): List<Category> {
             if (raw.isNullOrBlank()) return emptyList()
             val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
@@ -1162,15 +1330,30 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
 
     // ------------------------------------------------------------------ details
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val details = if (fetchDetails) loadDetails(anime) else anime
+        val list = if (fetchEpisodes) loadEpisodes(details) else episodes
+        return SAnimeUpdate(details, list)
+    }
+
+    private fun loadDetails(anime: SAnime): SAnime {
         val creds = requireCredentials()
         val (kind, id) = parseAnimeUrl(anime.url)
         if (kind == "group") {
             val variants = findGroup(catalogue(), id)
             if (variants.isEmpty()) throw Exception("This grouped title is no longer in the provider catalogue.")
             val first = variants.first()
-            val details = if (first.isSeries) seriesDetails(creds, first.id, anime)
-            else movieDetails(creds, first.id, anime)
+            val details =
+                if (first.isSeries) {
+                    seriesDetails(creds, first.id, anime)
+                } else {
+                    movieDetails(creds, first.id, anime)
+                }
             details.title = TitleNormalizer.cleanDisplay(first.title)
             details.description = (details.description ?: "") +
                 "\n\n" + variants.size + " versions available — pick one in the episode list:\n" +
@@ -1183,24 +1366,41 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
     }
 
     /** Audio/subtitle/format lines from provider info, only when actually present. */
-    private fun techInfoLines(info: JSONObject, data: JSONObject): List<String> {
+    private fun techInfoLines(
+        info: JSONObject,
+        data: JSONObject,
+    ): List<String> {
         val lines = mutableListOf<String>()
+
         fun field(vararg names: String): String? {
             for (name in names) {
                 val v = info.opt(name) ?: data.opt(name) ?: continue
                 // Real providers send audio/video as the string "{}" when empty.
                 if (v is JSONObject && v.length() == 0) continue
-                val text = when (v) {
-                    is JSONArray -> (0 until v.length()).mapNotNull { i ->
-                        val o = v.opt(i)
-                        when (o) {
-                            is JSONObject -> o.optString("language").ifBlank { o.optString("name") }
-                                .ifBlank { o.optString("codec_name") }.takeIf { it.isNotBlank() }
-                            else -> o?.toString()?.takeIf { it.isNotBlank() && it != "null" }
+                val text =
+                    when (v) {
+                        is JSONArray -> {
+                            (0 until v.length())
+                                .mapNotNull { i ->
+                                    val o = v.opt(i)
+                                    when (o) {
+                                        is JSONObject -> {
+                                            o
+                                                .optString("language")
+                                                .ifBlank { o.optString("name") }
+                                                .ifBlank { o.optString("codec_name") }
+                                                .takeIf { it.isNotBlank() }
+                                        }
+                                        else -> {
+                                            o?.toString()?.takeIf { it.isNotBlank() && it != "null" }
+                                        }
+                                    }
+                                }.joinToString(", ")
                         }
-                    }.joinToString(", ")
-                    else -> v.toString()
-                }
+                        else -> {
+                            v.toString()
+                        }
+                    }
                 if (text.isNotBlank() && text != "null" && text != "0" && text != "{}" && text != "[]") return text
             }
             return null
@@ -1217,9 +1417,14 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         return lines
     }
 
-    private fun movieDetails(creds: XtreamCredentials, id: String, anime: SAnime): SAnime {
-        val root = fetchJson(creds, "get_vod_info", mapOf("vod_id" to id)) as? JSONObject
-            ?: throw Exception("Movie info not found on the Xtream server.")
+    private fun movieDetails(
+        creds: XtreamCredentials,
+        id: String,
+        anime: SAnime,
+    ): SAnime {
+        val root =
+            fetchJson(creds, "get_vod_info", mapOf("vod_id" to id)) as? JSONObject
+                ?: throw Exception("Movie info not found on the Xtream server.")
         val info = root.optJSONObject("info") ?: JSONObject()
         val data = root.optJSONObject("movie_data") ?: JSONObject()
         return anime.apply {
@@ -1237,16 +1442,22 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
                 rating = info.opt("rating")?.toString(),
                 releaseDate = info.optString("releasedate").ifBlank { info.optString("release_date") },
                 duration = info.optString("duration"),
-            ) + techInfoLines(info, data).let { tech ->
-                if (tech.isEmpty()) "" else "\n\n" + tech.joinToString("\n")
-            }
+            ) +
+                techInfoLines(info, data).let { tech ->
+                    if (tech.isEmpty()) "" else "\n\n" + tech.joinToString("\n")
+                }
             initialized = true
         }
     }
 
-    private fun seriesDetails(creds: XtreamCredentials, id: String, anime: SAnime): SAnime {
-        val root = fetchJson(creds, "get_series_info", mapOf("series_id" to id)) as? JSONObject
-            ?: throw Exception("Series info not found on the Xtream server.")
+    private fun seriesDetails(
+        creds: XtreamCredentials,
+        id: String,
+        anime: SAnime,
+    ): SAnime {
+        val root =
+            fetchJson(creds, "get_series_info", mapOf("series_id" to id)) as? JSONObject
+                ?: throw Exception("Series info not found on the Xtream server.")
         val info = root.optJSONObject("info") ?: JSONObject()
         return anime.apply {
             title = info.optString("name").ifBlank { title }
@@ -1262,14 +1473,20 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
                 rating = info.opt("rating")?.toString(),
                 releaseDate = info.optString("releaseDate").ifBlank { info.optString("release_date") },
                 duration = info.optString("episode_run_time").takeIf { it.isNotBlank() && it != "0" }?.let { "$it min / episode" } ?: "",
-            ) + techInfoLines(info, JSONObject()).let { tech ->
-                if (tech.isEmpty()) "" else "\n\n" + tech.joinToString("\n")
-            }
+            ) +
+                techInfoLines(info, JSONObject()).let { tech ->
+                    if (tech.isEmpty()) "" else "\n\n" + tech.joinToString("\n")
+                }
             initialized = true
         }
     }
 
-    private fun buildDescription(plot: String, rating: String?, releaseDate: String, duration: String): String {
+    private fun buildDescription(
+        plot: String,
+        rating: String?,
+        releaseDate: String,
+        duration: String,
+    ): String {
         val lines = mutableListOf<String>()
         rating?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 }?.let { lines += "Rating: $it" }
         releaseDate.takeIf { it.isNotBlank() }?.let { lines += "Released: $it" }
@@ -1283,7 +1500,7 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
 
     // ------------------------------------------------------------------ episodes
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private fun loadEpisodes(anime: SAnime): List<SEpisode> {
         val creds = requireCredentials()
         val (kind, id) = parseAnimeUrl(anime.url)
         if (kind == "group") {
@@ -1307,14 +1524,15 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
             var sequence = 0f
             for (variant in variants) {
                 sequence += 1f
-                result += SEpisode.create().apply {
-                    url = "/season/variant-${variant.id}"
-                    name = "— " + TitleNormalizer.variantLabel(variant.title, variant.containerExtension) +
-                        " · " + variant.title + " —"
-                    episode_number = sequence
-                }
+                result +=
+                    SEpisode.create().apply {
+                        url = "/season/variant-${variant.id}"
+                        name = "— " + TitleNormalizer.variantLabel(variant.title, variant.containerExtension) +
+                            " · " + variant.title + " —"
+                        episode_number = sequence
+                    }
                 val variantAnime = SAnime.create().apply { url = "/series/${variant.id}" }
-                for (ep in getEpisodeList(variantAnime)) {
+                for (ep in loadEpisodes(variantAnime)) {
                     sequence += 1f
                     ep.episode_number = sequence
                     result += ep
@@ -1325,8 +1543,11 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         if (kind != "series") {
             // A movie is a single playable "episode".
             val root = fetchJson(creds, "get_vod_info", mapOf("vod_id" to id)) as? JSONObject
-            val ext = root?.optJSONObject("movie_data")?.optString("container_extension")
-                ?.takeIf { it.isNotBlank() } ?: "mp4"
+            val ext =
+                root
+                    ?.optJSONObject("movie_data")
+                    ?.optString("container_extension")
+                    ?.takeIf { it.isNotBlank() } ?: "mp4"
             return listOf(
                 SEpisode.create().apply {
                     url = "/play/movie/$id.$ext"
@@ -1336,11 +1557,21 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
             )
         }
 
-        val root = fetchJson(creds, "get_series_info", mapOf("series_id" to id)) as? JSONObject
-            ?: throw Exception("Series info not found on the Xtream server.")
+        val root =
+            fetchJson(creds, "get_series_info", mapOf("series_id" to id)) as? JSONObject
+                ?: throw Exception("Series info not found on the Xtream server.")
         val episodesObj = root.optJSONObject("episodes") ?: JSONObject()
 
-        data class Ep(val season: Int, val number: Int, val id: String, val title: String, val ext: String, val added: Long, val plot: String?, val thumb: String?)
+        data class Ep(
+            val season: Int,
+            val number: Int,
+            val id: String,
+            val title: String,
+            val ext: String,
+            val added: Long,
+            val plot: String?,
+            val thumb: String?,
+        )
 
         val eps = mutableListOf<Ep>()
         val seasonKeys = episodesObj.keys()
@@ -1351,16 +1582,17 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
                 val o = arr.optJSONObject(i) ?: continue
                 val epId = o.opt("id")?.toString()?.takeIf { it.isNotBlank() } ?: continue
                 val info = o.optJSONObject("info")
-                eps += Ep(
-                    season = o.optString("season").toIntOrNull() ?: seasonKey.toIntOrNull() ?: 1,
-                    number = o.optString("episode_num").toIntOrNull() ?: o.optInt("episode_num", i + 1),
-                    id = epId,
-                    title = o.optString("title"),
-                    ext = o.optString("container_extension").takeIf { it.isNotBlank() } ?: "mp4",
-                    added = o.optString("added").toLongOrNull() ?: 0L,
-                    plot = info?.optString("plot")?.takeIf { it.isNotBlank() },
-                    thumb = info?.optString("movie_image")?.takeIf { it.isNotBlank() },
-                )
+                eps +=
+                    Ep(
+                        season = o.optString("season").toIntOrNull() ?: seasonKey.toIntOrNull() ?: 1,
+                        number = o.optString("episode_num").toIntOrNull() ?: o.optInt("episode_num", i + 1),
+                        id = epId,
+                        title = o.optString("title"),
+                        ext = o.optString("container_extension").takeIf { it.isNotBlank() } ?: "mp4",
+                        added = o.optString("added").toLongOrNull() ?: 0L,
+                        plot = info?.optString("plot")?.takeIf { it.isNotBlank() },
+                        thumb = info?.optString("movie_image")?.takeIf { it.isNotBlank() },
+                    )
             }
         }
         eps.sortWith(compareBy({ it.season }, { it.number }))
@@ -1373,38 +1605,41 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
             if (ep.season != currentSeason) {
                 currentSeason = ep.season
                 sequence += 1f
-                result += SEpisode.create().apply {
-                    url = "/season/${ep.season}"
-                    name = "— Season ${ep.season} —"
-                    episode_number = sequence
-                }
+                result +=
+                    SEpisode.create().apply {
+                        url = "/season/${ep.season}"
+                        name = "— Season ${ep.season} —"
+                        episode_number = sequence
+                    }
             }
             sequence += 1f
             val code = "S%02dE%02d".format(ep.season, ep.number)
-            result += SEpisode.create().apply {
-                url = "/play/series/${ep.id}.${ep.ext}"
-                name = run {
-                    // Provider titles repeat series name + "S01 E01"; strip both.
-                    var t = ep.title.trim()
-                    t = t.replace(Regex("""(?i)\bS0*${ep.season}\s*E0*${ep.number}\b"""), "").trim(' ', '-', ':', '·')
-                    val seriesName = anime.title.trim()
-                    if (seriesName.isNotBlank() && t.startsWith(seriesName, ignoreCase = true)) {
-                        t = t.substring(seriesName.length).trim(' ', '-', ':', '·')
-                    }
-                    if (t.isNotBlank() && !t.equals(code, ignoreCase = true)) "$code - $t" else code
+            result +=
+                SEpisode.create().apply {
+                    url = "/play/series/${ep.id}.${ep.ext}"
+                    name =
+                        run {
+                            // Provider titles repeat series name + "S01 E01"; strip both.
+                            var t = ep.title.trim()
+                            t = t.replace(Regex("""(?i)\bS0*${ep.season}\s*E0*${ep.number}\b"""), "").trim(' ', '-', ':', '·')
+                            val seriesName = anime.title.trim()
+                            if (seriesName.isNotBlank() && t.startsWith(seriesName, ignoreCase = true)) {
+                                t = t.substring(seriesName.length).trim(' ', '-', ':', '·')
+                            }
+                            if (t.isNotBlank() && !t.equals(code, ignoreCase = true)) "$code - $t" else code
+                        }
+                    episode_number = sequence
+                    date_upload = if (ep.added > 0) ep.added * 1000 else 0L
+                    summary = ep.plot
+                    preview_url = ep.thumb
                 }
-                episode_number = sequence
-                date_upload = if (ep.added > 0) ep.added * 1000 else 0L
-                summary = ep.plot
-                preview_url = ep.thumb
-            }
         }
         return result
     }
 
     // ------------------------------------------------------------------ playback
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         if (episode.url.startsWith("/season/")) {
             throw Exception("That's a season header — pick an episode below it.")
         }
@@ -1415,11 +1650,12 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         val kind = parts[1]
         val file = parts[2]
         val streamUrl = "${creds.server}/$kind/${enc(creds.username)}/${enc(creds.password)}/$file"
-        val video = Video(
-            videoUrl = streamUrl,
-            videoTitle = file.substringAfterLast('.', "Stream").uppercase(),
-            preferred = true,
-        )
+        val video =
+            Video(
+                videoUrl = streamUrl,
+                videoTitle = file.substringAfterLast('.', "Stream").uppercase(),
+                preferred = true,
+            )
         return listOf(
             Hoster(
                 hosterUrl = streamUrl,
@@ -1429,26 +1665,8 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         )
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> =
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> =
         hoster.videoList ?: throw Exception("No stream available for this episode.")
-
-    // ------------------------------------------------------------------ unused lib16 abstracts
-    // Browse/search/details/episodes are implemented via the suspend API above;
-    // these request/parse pairs exist only to satisfy AnimeHttpSource.
-
-    private fun dummyRequest(): Request =
-        Request.Builder().url(baseUrl.toHttpUrlOrNull() ?: "http://localhost".toHttpUrlOrNull()!!).build()
-
-    override fun popularAnimeRequest(page: Int): Request = dummyRequest()
-    override fun popularAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = dummyRequest()
-    override fun searchAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-    override fun latestUpdatesRequest(page: Int): Request = dummyRequest()
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-    override fun animeDetailsParse(response: Response): SAnime = throw UnsupportedOperationException()
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-    override fun seasonListParse(response: Response): List<SAnime> = emptyList()
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
 
     // ------------------------------------------------------------------ helpers
 
@@ -1460,18 +1678,18 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
 
     /** Provider category_id (string or int) plus optional category_ids array. */
     private fun categoryIdsOf(o: JSONObject): List<String> {
-        val array = o.optJSONArray("category_ids")?.let { arr ->
-            (0 until arr.length()).map { arr.opt(it) }
-        } ?: emptyList()
+        val array =
+            o.optJSONArray("category_ids")?.let { arr ->
+                (0 until arr.length()).map { arr.opt(it) }
+            } ?: emptyList()
         return CategoryLogic.mergeIds(o.opt("category_id"), array)
     }
 
-    private fun parseCategories(arr: JSONArray): List<Category> =
-        (0 until arr.length()).mapNotNull { i ->
-            val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            val id = CategoryLogic.normalizeId(o.opt("category_id")) ?: return@mapNotNull null
-            Category(id, o.optString("category_name").ifBlank { id })
-        }
+    private fun parseCategories(arr: JSONArray): List<Category> = (0 until arr.length()).mapNotNull { i ->
+        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+        val id = CategoryLogic.normalizeId(o.opt("category_id")) ?: return@mapNotNull null
+        Category(id, o.optString("category_name").ifBlank { id })
+    }
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
@@ -1515,6 +1733,7 @@ class ExtremeIptv : AnimeHttpSource(), ConfigurableAnimeSource {
         private var cached: Catalogue? = null
         private var accountCached: Triple<String, Long, AccountInfo>? = null
         private var refreshing = false
+
         @Volatile private var parentalUnlocked = false
     }
 }

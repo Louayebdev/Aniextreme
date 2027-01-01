@@ -7,12 +7,13 @@ package eu.kanade.tachiyomi.animeextension.all.extremeiptv
  * categories. Everything is normalised to strings for exact matching.
  */
 object CategoryLogic {
-
-    fun normalizeId(raw: Any?): String? =
-        raw?.toString()?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
+    fun normalizeId(raw: Any?): String? = raw?.toString()?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
 
     /** Merges a single category_id with an optional category_ids array, de-duplicated. */
-    fun mergeIds(single: Any?, array: List<Any?>): List<String> {
+    fun mergeIds(
+        single: Any?,
+        array: List<Any?>,
+    ): List<String> {
         val ids = linkedSetOf<String>()
         normalizeId(single)?.let { ids += it }
         array.forEach { normalizeId(it)?.let { id -> ids += id } }
@@ -20,6 +21,8 @@ object CategoryLogic {
     }
 
     /** A title matches a chosen category if the id is among its category ids. */
-    fun matches(itemCategoryIds: List<String>, selectedCategoryId: String?): Boolean =
-        selectedCategoryId != null && selectedCategoryId in itemCategoryIds
+    fun matches(
+        itemCategoryIds: List<String>,
+        selectedCategoryId: String?,
+    ): Boolean = selectedCategoryId != null && selectedCategoryId in itemCategoryIds
 }

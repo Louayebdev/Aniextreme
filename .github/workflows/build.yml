@@ -1,0 +1,94 @@
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+env:
+  # Pinned yuzono/anime-extensions commit the module is built against
+  YUZONO_REF: e4e79bf5f81482fa18ae3d95bbf0053d4e6548e5
+  APK_NAME: extreme-iptv-v1.0.apk
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: yuzono/anime-extensions
+          ref: ${{ env.YUZONO_REF }}
+          path: yuzono
+          persist-credentials: false
+
+      - name: Unit tests
+        run: |
+          SRC=extremeiptv/src/eu/kanade/tachiyomi/animeextension/all/extremeiptv
+          kotlinc "$SRC/XtreamLinkParser.kt" "$SRC/AccountInfo.kt" "$SRC/CategoryLogic.kt" "$SRC/Features.kt" tests/*.kt -include-runtime -d tests.jar
+          for t in ParserTest ExpiryTest CategoryTest FeaturesTest; do
+            java -cp tests.jar "eu.kanade.tachiyomi.animeextension.all.extremeiptv.${t}Kt"
+          done
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: 25
+          distribution: temurin
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      # Same debug key between runs, so a new build installs over the last one
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+
+      - name: Add the module to yuzono
+        run: |
+          mkdir -p yuzono/src/all
+          cp -r extremeiptv yuzono/src/all/
+          sed -i 's/^loadAllIndividualExtensions()$/loadIndividualExtension("all", "extremeiptv")/' yuzono/settings.gradle.kts
+
+      - name: Format with yuzono's ktlint rules
+        id: format
+        continue-on-error: true
+        working-directory: yuzono
+        run: ./gradlew :src:all:extremeiptv:spotlessApply
+
+      - name: Build APK
+        working-directory: yuzono
+        run: |
+          ./gradlew :src:all:extremeiptv:assembleRelease
+          cp src/all/extremeiptv/build/outputs/apk/release/*.apk "../$APK_NAME"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extreme-iptv-v1.0
+          path: ${{ env.APK_NAME }}
+          if-no-files-found: error
+
+      # The formatted module, ready to drop into a fork of yuzono for the PR
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-files
+          path: |
+            yuzono/src/all/extremeiptv/
+            !yuzono/src/all/extremeiptv/build/
+
+      - name: Format warning
+        if: steps.format.outcome == 'failure'
+        run: echo "::warning::ktlint found something it could not fix. Check the Format step before opening the PR."
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Extreme IPTV $GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" "$APK_NAME" --clobber

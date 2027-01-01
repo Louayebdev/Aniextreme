@@ -17,7 +17,6 @@ data class XtreamCredentials(
  *  - host:port with separate username/password fields
  */
 object XtreamLinkParser {
-
     private val scriptNames = setOf("get.php", "player_api.php", "xmltv.php", "panel_api.php")
     private val streamDirs = setOf("movie", "series", "live")
 
@@ -43,7 +42,7 @@ object XtreamLinkParser {
         val slash = rest.indexOf('/')
         val authority = if (slash >= 0) rest.substring(0, slash) else rest
         val path = if (slash >= 0) rest.substring(slash + 1) else ""
-        if (authority.isBlank() || authority.contains('@') && authority.substringAfter('@').isBlank()) return null
+        if (authority.isBlank() || (authority.contains('@') && authority.substringAfter('@').isBlank())) return null
         val hostPort = authority.substringAfter('@')
         if (hostPort.isBlank()) return null
 
@@ -61,11 +60,12 @@ object XtreamLinkParser {
 
         // Path form: [prefix/][movie|series|live/]username/password[/...]
         val dirIndex = segments.indexOfFirst { it.lowercase() in streamDirs }
-        val credStart = when {
-            dirIndex >= 0 -> dirIndex + 1
-            segments.isNotEmpty() && segments.last().lowercase() in scriptNames -> return null
-            else -> 0
-        }
+        val credStart =
+            when {
+                dirIndex >= 0 -> dirIndex + 1
+                segments.isNotEmpty() && segments.last().lowercase() in scriptNames -> return null
+                else -> 0
+            }
         if (segments.size >= credStart + 2) {
             val username = segments[credStart]
             var password = segments[credStart + 1]
@@ -85,7 +85,11 @@ object XtreamLinkParser {
     }
 
     /** Separate-fields form: server may be "host:port", "http://host:port" or a full link. */
-    fun parseSeparate(serverInput: String?, username: String?, password: String?): XtreamCredentials? {
+    fun parseSeparate(
+        serverInput: String?,
+        username: String?,
+        password: String?,
+    ): XtreamCredentials? {
         val user = username?.trim().orEmpty()
         val pass = password?.trim().orEmpty()
         var server = serverInput?.trim().orEmpty()
@@ -108,17 +112,23 @@ object XtreamLinkParser {
         return XtreamCredentials(server, user, pass)
     }
 
-    private fun buildServer(scheme: String, hostPort: String, prefix: List<String>): String {
+    private fun buildServer(
+        scheme: String,
+        hostPort: String,
+        prefix: List<String>,
+    ): String {
         val base = "$scheme://$hostPort"
         return if (prefix.isEmpty()) base else base + "/" + prefix.joinToString("/")
     }
 
     private fun parseQuery(query: String?): Map<String, String> {
         if (query.isNullOrEmpty()) return emptyMap()
-        return query.split('&').mapNotNull { pair ->
-            val eq = pair.indexOf('=')
-            if (eq <= 0) null else decode(pair.substring(0, eq)).lowercase() to decode(pair.substring(eq + 1))
-        }.toMap()
+        return query
+            .split('&')
+            .mapNotNull { pair ->
+                val eq = pair.indexOf('=')
+                if (eq <= 0) null else decode(pair.substring(0, eq)).lowercase() to decode(pair.substring(eq + 1))
+            }.toMap()
     }
 
     private fun decode(s: String): String = try {

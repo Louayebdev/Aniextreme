@@ -1,29 +1,27 @@
-# Aniextreme — Extreme IPTV
+# Extreme IPTV 1.0
 
 **Extreme IPTV** is an extension for [AniZen](https://github.com/salmanbappi/AniZen)
-(Aniyomi-compatible) that connects to your own **Xtream Codes** subscription and
-shows **VOD movies and series only — no live TV channels**.
+and other Aniyomi-based apps with extensions lib 16. It connects to your own
+**Xtream Codes** subscription and shows **VOD movies and series only, no live TV**.
 
 | | |
 |---|---|
-| Version | **16.6** |
+| Version | **1.0** (the app shows **16.1**: lib 16, build 1) |
 | Package | `eu.kanade.tachiyomi.animeextension.all.extremeiptv` |
-| Name inside AniZen | Extreme IPTV |
-| Name in Android Settings / installer | **aniextrem** |
-| Android | 8.0+ (minSdk 26) |
-| Extensions lib | 16 |
+| Android | 8.0+ |
+| Content rating | Mixed (your provider may include adult categories) |
 
 > This extension provides no content and no subscription. You bring your own
-> Xtream Codes login from your provider; the extension only talks to that
-> provider's server.
+> Xtream Codes login from your provider.
 
-## Download
+## Install
 
-Get the APK from the **[Releases page](https://github.com/Louayebdev/Aniextreme/releases)**
-(`extreme-iptv-v16.6.apk`), install it, then in AniZen go to
-**Browse → Extensions**, trust the extension when asked (it is debug-signed,
-not distributed through an extension repo), open **Extreme IPTV**, and add your
-login in its settings.
+1. Get `extreme-iptv-v1.0.apk` from the
+   [Releases page](https://github.com/Louayebdev/Aniextreme/releases).
+2. If you have an older build (16.6) installed, uninstall it first. This removes
+   the saved login.
+3. Install the APK, then in AniZen go to **Browse → Extensions** and trust it.
+4. Open **Extreme IPTV** and add your login in its settings.
 
 ## Features
 
@@ -58,15 +56,15 @@ login in its settings.
 
 ## How it works
 
-The extension is a single AniZen/Aniyomi anime source
-(`ConfigurableAnimeSource`) written in Kotlin:
+The extension is a single anime source (`AniSource`, extensions lib 16) written
+in Kotlin, under `extremeiptv/src/`:
 
 - `ExtremeIptv.kt` — the source: settings screen, browse/search/latest,
   details, episode lists, video resolution, caching, playlists, PIN.
 - `XtreamLinkParser.kt` — parses pasted Xtream links into
   server/username/password.
 - `AccountInfo.kt` — account status and expiry formatting.
-- `Categories.kt` — provider category parsing and filtering.
+- `CategoryLogic.kt` — provider category parsing and filtering.
 - `Features.kt` — duplicate grouping, title normalization (incl. Arabic),
   fuzzy search, PIN hashing, expiry warnings.
 
@@ -82,42 +80,27 @@ It talks to the provider's Xtream `player_api.php` API:
   `{server}/movie/{username}/{password}/{id}.{ext}` and
   `{server}/series/{username}/{password}/{episode_id}.{ext}`.
 
-Credentials live only in the source's own preferences on your device and are
-never logged. The password field is masked, and a pasted link's password is
+Credentials are kept in the source's own preferences on your device and sent
+only to your provider. The extension never logs them, but the app's verbose
+network logging, if you turn it on, can record request URLs that contain them. The password field is masked, and a pasted link's password is
 never displayed.
 
 ## Building
 
-No Gradle — a small shell build compiles the Kotlin source directly:
+The module in `extremeiptv/` uses the
+[yuzono/anime-extensions](https://github.com/yuzono/anime-extensions) build system.
+The **Build** workflow (Actions tab → Build → Run workflow) runs the unit tests,
+copies the module into a pinned yuzono checkout and builds the APK. Download it
+from the run's `extreme-iptv-v1.0` artifact. Pushing a `v1.0` tag also attaches
+the APK to a release.
 
-```bash
-./build.sh
-```
-
-It runs the unit tests, compiles against aniyomi extensions-lib v16
-(compile-only; AniZen provides it at runtime), dexes with `d8`, packages with
-`aapt2`, zipaligns, and debug-signs the APK.
-
-Requirements:
-
-- JDK 17 and the Android SDK (platform android-35, build-tools 35.0.0).
-  `build.sh` expects them under `~/workspace/android-toolchain/`
-  (`jdk/` and `sdk/`); adjust the `TC` variable at the top of the script if
-  yours live elsewhere.
-- Dependency jars in `libs/` (extensions-lib v16, OkHttp, Injekt, Kotlin
-  stdlib/compiler). These binaries are not committed to the repo.
-
-Output: `extreme-iptv-v16.6.apk`.
-
-Unit tests (run by `build.sh`): link parser, expiry formatting, category
-parsing/filtering, and feature tests (grouping, fuzzy search, PIN, playlists,
-cache round-trip).
-
+To build by hand, copy `extremeiptv/` to `src/all/` in a yuzono checkout and run
+`./gradlew :src:all:extremeiptv:assembleRelease` (JDK 25 and the Android SDK).
 
 ## Notes
 
 - Playback depends on your provider and your subscription's connection limit.
-- If categories don't appear, open the extension settings once (that fetches
-  and caches them), then reopen the source.
-- Expiry warnings appear in settings and on load failure; an extension
-  cannot send background notifications.
+- If categories don't appear, open the extension settings once, then reopen the
+  source.
+- Expiry warnings appear in settings and on load failure. The extension can't
+  send background notifications.

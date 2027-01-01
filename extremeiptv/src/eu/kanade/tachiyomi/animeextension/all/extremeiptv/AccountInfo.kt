@@ -17,8 +17,10 @@ data class AccountInfo(
 
 /** Pure formatting for the account-status section (unit-tested on the JVM). */
 object AccountInfoFormatter {
-
-    fun formatExpiry(expDateSeconds: Long?, nowMillis: Long = System.currentTimeMillis()): String {
+    fun formatExpiry(
+        expDateSeconds: Long?,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): String {
         if (expDateSeconds == null || expDateSeconds <= 0L) {
             return "No expiry date reported by provider"
         }
