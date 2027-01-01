@@ -114,5 +114,8 @@ fun main() {
     }
     check("old playlists still load", ProfileStore.decode(old).single().link == "http://h.com/?a=é")
 
+    check("word starting like a tag is kept", TitleNormalizer.cleanDisplay("Guardians - Volume 2") == "Guardians - Volume 2")
+    check("whole tags are still removed", listOf("VO", "HD", "HDR", "VOSTFR").all { TitleNormalizer.cleanDisplay("Film - $it") == "Film" })
+
     println("FeaturesTest: $passed/$passed passed")
 }
