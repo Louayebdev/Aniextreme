@@ -6,7 +6,7 @@ shows **VOD movies and series only — no live TV channels**.
 
 | | |
 |---|---|
-| Version | **16.6** (the only version) |
+| Version | **16.6** |
 | Package | `eu.kanade.tachiyomi.animeextension.all.extremeiptv` |
 | Name inside AniZen | Extreme IPTV |
 | Name in Android Settings / installer | **aniextrem** |
