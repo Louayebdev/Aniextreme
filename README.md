@@ -1,138 +1,135 @@
-# Extreme IPTV — AniZen/Aniyomi extension
+# Aniextreme — Extreme IPTV
 
-Xtream Codes VOD extension: **movies and series only, no live TV channels.**
+**Extreme IPTV** is an extension for [AniZen](https://github.com/salmanbappi/AniZen)
+(Aniyomi-compatible) that connects to your own **Xtream Codes** subscription and
+shows **VOD movies and series only — no live TV channels**.
 
-- Package: `eu.kanade.tachiyomi.animeextension.all.extremeiptv`
-- Version: 16.6 (versionCode 6, extensions-lib 16)
-- APK: `extreme-iptv-v16.6.apk` (debug-signed, same key as 16.1–16.5 — installs as an update)
-- Android app label (Settings / package installer): **aniextrem**; name inside AniZen stays **Extreme IPTV**
+| | |
+|---|---|
+| Version | **16.6** (the only version) |
+| Package | `eu.kanade.tachiyomi.animeextension.all.extremeiptv` |
+| Name inside AniZen | Extreme IPTV |
+| Name in Android Settings / installer | **aniextrem** |
+| Android | 8.0+ (minSdk 26) |
+| Extensions lib | 16 |
 
-## Install
+> This extension provides no content and no subscription. You bring your own
+> Xtream Codes login from your provider; the extension only talks to that
+> provider's server.
 
-1. Install the APK on the phone (allow installs from your file manager/browser when Android asks).
-2. Open AniZen → Browse → Extensions. If it asks whether you trust the extension, accept — it is debug-signed, not from a repo.
-3. Open **Extreme IPTV** in Sources, then its settings (gear icon).
+## Download
 
-## Settings — login
+Get the APK from the **[Releases page](https://github.com/Louayebdev/Aniextreme/releases)**
+(`extreme-iptv-v16.6.apk`), install it, then in AniZen go to
+**Browse → Extensions**, trust the extension when asked (it is debug-signed,
+not distributed through an extension repo), open **Extreme IPTV**, and add your
+login in its settings.
 
-Pick a **Login method**:
+## Features
 
-- **Paste whole Xtream link** — paste the link your provider gave you, any of:
-  - `http://host:port/get.php?username=X&password=Y&type=m3u_plus`
-  - `http://host:port/player_api.php?username=X&password=Y`
-  - `http://host:port/username/password/12345.ts`
-  The extension figures out server, username and password.
-- **Enter server / username / password** — fill the three fields separately.
-  Server can be `host:port` or `http://host:port`.
+- **Two login methods** in settings, only the selected one is shown:
+  - *Paste whole Xtream link* — `get.php?...`, `player_api.php?...`, or
+    `host:port/username/password/...`; server, username and password are
+    parsed for you.
+  - *Separate credentials* — server `url:port`, username, password.
+- **Account status & expiry** — settings show status, expiry date with days
+  left, trial flag, and connections used/max, with a warning when expiry is
+  within 7 days.
+- **Provider categories** — filters use your provider's own movie and series
+  categories with exact names and title counts.
+- **One entry per series** — episodes sorted `S01E01`, `S01E02`… with a small
+  `— Season 2 —` header splitting seasons.
+- **Duplicate grouping** — the same title in 4K / HD / MULTISUB / مترجم /
+  مدبلج becomes one entry with labelled versions (toggle in settings).
+- **Arabic & non-Latin titles** — Unicode-aware search and grouping with
+  Arabic letter folding.
+- **Fuzzy search** — typo-tolerant, ranked, combinable with category filters.
+- **Disk cache** — the catalogue is cached on the device per playlist, so
+  reopening Browse is near-instant; it refreshes in the background after
+  6 hours.
+- **Recently added** — Latest shows newest provider additions first, plus
+  sort filters (recent / title / rating) and a last-30-days filter.
+- **Details** — poster, backdrop, plot, genre, rating, year, cast, director,
+  and audio/subtitle/format/runtime when the provider returns them.
+- **Multiple playlists** — save several Xtream logins and switch between
+  them; each keeps its own cache and categories.
+- **Parental PIN** — hides adult categories and their titles until unlocked
+  for the session (PIN stored hashed; a casual lock, not real security).
 
-Only the selected login method's fields are shown; the other method is hidden.
-Summaries show the current server/username (password stays masked, and the
-pasted link's password is never displayed).
+## How it works
 
-The **Connection status** section checks your account when settings open (and
-after you change login details): account status, **expiry date with days
-left** (from the provider's `user_info.exp_date`; "No expiry date reported by
-provider" if the provider sends none), trial flag, and connections used/max.
-If you are not logged in or the server cannot be reached, it says so plainly.
+The extension is a single AniZen/Aniyomi anime source
+(`ConfigurableAnimeSource`) written in Kotlin:
 
-Then go back and browse. Popular/Latest show movies + series, newest first.
+- `ExtremeIptv.kt` — the source: settings screen, browse/search/latest,
+  details, episode lists, video resolution, caching, playlists, PIN.
+- `XtreamLinkParser.kt` — parses pasted Xtream links into
+  server/username/password.
+- `AccountInfo.kt` — account status and expiry formatting.
+- `Categories.kt` — provider category parsing and filtering.
+- `Features.kt` — duplicate grouping, title normalization (incl. Arabic),
+  fuzzy search, PIN hashing, expiry warnings.
 
-## Provider categories
+It talks to the provider's Xtream `player_api.php` API:
 
-Filters use your provider's own categories, fetched from
-`get_vod_categories` (movies) and `get_series_categories` (series), with the
-exact names the provider gives plus a title count, e.g. `Action (123)`.
-"Movie category (from provider)" and "Series category (from provider)" are
-separate filters, both defaulting to All categories. Picking a movie category
-shows only movies in it; picking a series category shows only series in it;
-picking both shows the union. Filtering is local against the cached
-catalogue (the provider `category_id` is matched exactly), so it is instant
-and works together with search. Category names/ids/counts are cached on the
-device when the login is checked in settings and after each catalogue load,
-so filters show them immediately on opening Browse — AniZen snapshots the
-filter list before the (potentially huge) catalogue finishes loading, which
-is why earlier versions could show no categories. Titles belonging to
-several provider categories (`category_ids`) match each of them.
+- auth / `user_info` for status and expiry,
+- `get_vod_categories` / `get_series_categories` for category filters,
+- `get_vod_streams` / `get_series` for the catalogue (cached in memory
+  10 minutes and on disk per playlist; the password is never written to the
+  cache file),
+- `get_vod_info` / `get_series_info` for details and episodes,
+- stream URLs of the form
+  `{server}/movie/{username}/{password}/{id}.{ext}` and
+  `{server}/series/{username}/{password}/{episode_id}.{ext}`.
 
-## Series layout
+Credentials live only in the source's own preferences on your device and are
+never logged. The password field is masked, and a pasted link's password is
+never displayed.
 
-Each series is **one entry**. Inside it, episodes are sorted by season then
-episode number and named `S01E01 - Title`. A small non-playable header
-episode `— Season 2 —` separates each season. This was chosen over AniZen's
-native season sub-entries so a series stays a single library entry.
+## Building
 
-## What's new in 16.5
+No Gradle — a small shell build compiles the Kotlin source directly:
 
-- **Disk cache**: the catalogue is saved on the device (per playlist, keyed by
-  a hash of server+username; the password is never in the cache file), so
-  reopening Browse is near-instant. It refreshes in the background when older
-  than 6 hours. Corrupt caches are dropped and refetched automatically.
-- **Recently added**: Latest shows newest provider additions first; filters
-  add Sort by (Recently added / Title A–Z / Rating) and a
-  "Recently added (last 30 days)" checkbox.
-- **Audio/subtitle/format info**: details show Audio, Subtitles, Video,
-  Quality, Bitrate, Format and Runtime lines when the provider actually
-  returns them — nothing is invented when it doesn't.
-- **Duplicate grouping** (Settings → Browsing, on by default): the same movie
-  in 4K/HD/MULTISUB/VF… becomes one entry; open it and pick the version,
-  labelled like "4K • MULTISUB • mkv". Series group the same way, each
-  version expanding under its own header with its seasons intact.
-- **Fuzzy search**: typo-tolerant ranked search (exact > prefix > token >
-  subsequence > edit-distance) over the cached catalogue, still combinable
-  with category filters.
-- **Expiry warning**: settings flag expiry within 7 days (stronger within
-  3 days / expired). If loading fails because the account expired, the error
-  says so. No background notifications — an extension can't reliably send
-  them; the warning shows in settings and on load failure.
-- **Multiple playlists**: Settings → Playlists. Your existing login becomes
-  "Default" automatically. Enter another login above, give it a name, tap
-  "Save login as playlist"; switch or delete playlists there. Each playlist
-  has its own catalogue cache and categories.
-- **Parental PIN**: Settings → Parental control. Set a 4–8 digit PIN
-  (stored hashed), enable "Hide adult categories", and provider categories
-  like Adult/XXX/18+ plus their titles disappear from browse/search/filters
-  until the PIN is entered (unlock lasts until AniZen restarts or "Lock
-  now"). Honest note: a casual lock, not real security.
+```bash
+./build.sh
+```
 
-## What's new in 16.6
+It runs the unit tests, compiles against aniyomi extensions-lib v16
+(compile-only; AniZen provides it at runtime), dexes with `d8`, packages with
+`aapt2`, zipaligns, and debug-signs the APK.
 
-Tested against a real provider (26,711 movies, 15,523 series, 32+38
-categories). Fixes from that data:
+Requirements:
 
-- **Arabic/non-Latin titles fixed**: normalization was ASCII-only, so ~12k
-  Arabic titles normalized to blank — no duplicate grouping and no search
-  matches for them. Normalization is now Unicode-aware with Arabic letter
-  folding (إ/أ/آ→ا, ة→ه, ى→ي); مترجم/مدبلج variants group together and are
-  labelled as versions. Bracketed distinguishing text is kept, generic title
-  words ("English") are no longer stripped as tags, and same-title movies
-  from different release years no longer merge.
-- Movie plot/genre/cast/director/release date from the catalogue are kept
-  (details no longer empty before fetch); poster fallbacks added.
-- Empty provider tech fields (`audio: "{}"`) no longer display; episode
-  titles no longer repeat series name + "S01 E01"; series runtime shows
-  "min / episode".
-- Search normalizes the query once and caches normalized titles per
-  catalogue instead of recomputing them per search.
+- JDK 17 and the Android SDK (platform android-35, build-tools 35.0.0).
+  `build.sh` expects them under `~/workspace/android-toolchain/`
+  (`jdk/` and `sdk/`); adjust the `TC` variable at the top of the script if
+  yours live elsewhere.
+- Dependency jars in `libs/` (extensions-lib v16, OkHttp, Injekt, Kotlin
+  stdlib/compiler). These binaries are not committed to the repo.
 
-## Notes / limitations
+Output: `extreme-iptv-v16.6.apk`.
 
-- Catalogue is cached in memory for 10 minutes and on disk (see above);
-  changing login settings clears the memory cache. Browsing pages locally,
-  50 titles per page.
-- Credentials are stored only in the source's own preferences on the device
-  and are never logged. The password field is masked.
-- Tested against a real Xtream provider API (auth, categories, catalogue,
-  movie/series info shapes) during the 16.4 category fix; playback itself
-  still needs confirming on the phone. Unit tests: `ParserTest.kt` 10/10, `ExpiryTest.kt` 8/8,
-  `CategoryTest.kt` 10/10, `FeaturesTest.kt` 40/40 (grouping, fuzzy search,
-  PIN, profiles/migration, cache round-trip, expiry thresholds) passing.
-  16.6 was tested against a real provider API + catalogue harness
-  (grouping/search/cache on 42k titles); playback on the phone still needs
-  confirming (account allows 1 connection, so no stream test was run).
+Unit tests (run by `build.sh`): link parser, expiry formatting, category
+parsing/filtering, and feature tests (grouping, fuzzy search, PIN, playlists,
+cache round-trip).
 
-## Build
+## Sharing the APK (Releases)
 
-`./build.sh` — compiles Kotlin against aniyomi extensions-lib v16
-(compileOnly; AniZen provides it at runtime), runs the parser tests,
-dexes with d8, packages with aapt2, zipaligns and debug-signs.
-Requires the toolchain at `~/workspace/android-toolchain/` and the jars in `libs/`.
+The APK is shared through this repo's
+[Releases page](https://github.com/Louayebdev/Aniextreme/releases):
+
+1. Build the APK with `./build.sh`.
+2. On GitHub: **Releases → Draft a new release**.
+3. Tag it `v16.6`, title it `Extreme IPTV 16.6`.
+4. Attach `extreme-iptv-v16.6.apk` and publish.
+
+Users then download the APK from the release, install it, and trust the
+extension inside AniZen as described under [Download](#download).
+
+## Notes
+
+- Playback depends on your provider and your subscription's connection limit.
+- If categories don't appear, open the extension settings once (that fetches
+  and caches them), then reopen the source.
+- Expiry warnings appear in settings and on load failure; an extension
+  cannot send background notifications.
