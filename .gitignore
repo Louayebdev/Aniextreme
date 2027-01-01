@@ -1,0 +1,10 @@
+build/
+*.apk
+*.idsig
+*.jks
+*.keystore
+local.properties
+.gradle/
+libs/*.jar
+libs/*.aar
+libs/aar/
