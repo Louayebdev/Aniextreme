@@ -113,18 +113,6 @@ Unit tests (run by `build.sh`): link parser, expiry formatting, category
 parsing/filtering, and feature tests (grouping, fuzzy search, PIN, playlists,
 cache round-trip).
 
-## Sharing the APK (Releases)
-
-The APK is shared through this repo's
-[Releases page](https://github.com/Louayebdev/Aniextreme/releases):
-
-1. Build the APK with `./build.sh`.
-2. On GitHub: **Releases → Draft a new release**.
-3. Tag it `v16.6`, title it `Extreme IPTV 16.6`.
-4. Attach `extreme-iptv-v16.6.apk` and publish.
-
-Users then download the APK from the release, install it, and trust the
-extension inside AniZen as described under [Download](#download).
 
 ## Notes
 
