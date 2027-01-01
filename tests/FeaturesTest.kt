@@ -105,5 +105,14 @@ fun main() {
     check("release year separates same-title movies",
         TitleNormalizer.groupKey("War", false, "2007") != TitleNormalizer.groupKey("War", false, "2019"))
 
+    val tagged = AccountTag.add("/vod/5", "abc")
+    check("account tag round trip", AccountTag.idOf(tagged) == "abc" && AccountTag.strip(tagged) == "/vod/5")
+    check("link without a tag", AccountTag.idOf("/vod/5") == null)
+    // A list written by 1.0 with java.util.Base64 must still load
+    val old = listOf("Home", "link", "http://h.com/?a=é", "", "", "").joinToString("\u001f") {
+        java.util.Base64.getEncoder().encodeToString(it.toByteArray())
+    }
+    check("old playlists still load", ProfileStore.decode(old).single().link == "http://h.com/?a=é")
+
     println("FeaturesTest: $passed/$passed passed")
 }

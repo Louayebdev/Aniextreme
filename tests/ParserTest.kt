@@ -62,6 +62,10 @@ fun main() {
     checkNull("no creds", XtreamLinkParser.parseLink("http://example.com:8080/get.php?type=m3u_plus"))
     checkNull("separate missing password", XtreamLinkParser.parseSeparate("example.com:8080", "hank", ""))
 
+    require(XtreamLinkParser.parseLink("http://h.com/movie/user/pass+word/1.mkv")?.password == "pass+word") { "plus in path" }
+    require(XtreamLinkParser.parseSeparate("https://h.com/panel/api", "alice", "secret")?.server == "https://h.com/panel/api") { "base path" }
+    require(XtreamLinkParser.parseSeparate("h.com/panel/player_api.php", "a", "b")?.server == "http://h.com/panel") { "script tail" }
+    require(XtreamLinkParser.parseSeparate("http://h.com/get.php?username=x&password=y", "a", "b")?.server == "http://h.com") { "full link" }
     println("RESULT passed=$passed failed=$failed")
     if (failed > 0) kotlin.system.exitProcess(1)
 }
