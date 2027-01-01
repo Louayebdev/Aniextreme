@@ -6,7 +6,7 @@ and other Aniyomi-based apps with extensions lib 16. It connects to your own
 
 | | |
 |---|---|
-| Version | **1.0** (the app shows **16.1**: lib 16, build 1) |
+| Version | **1.0** (16.1) |
 | Package | `eu.kanade.tachiyomi.animeextension.all.extremeiptv` |
 | Android | 8.0+ |
 | Content rating | Mixed (your provider may include adult categories) |
