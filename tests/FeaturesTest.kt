@@ -117,5 +117,12 @@ fun main() {
     check("word starting like a tag is kept", TitleNormalizer.cleanDisplay("Guardians - Volume 2") == "Guardians - Volume 2")
     check("whole tags are still removed", listOf("VO", "HD", "HDR", "VOSTFR").all { TitleNormalizer.cleanDisplay("Film - $it") == "Film" })
 
+    val episode = AccountTag.add(SeriesTag.add("/play/series/9.mkv", "45"), "abc")
+    val path = AccountTag.strip(episode)
+    check("series id round trip", SeriesTag.idOf(path) == "45" && SeriesTag.strip(path) == "/play/series/9.mkv")
+    check("episode link without series id", SeriesTag.idOf("/play/series/9.mkv") == null)
+    check("http warns", XtreamLinkParser.httpWarning(XtreamLinkParser.parseLink("h.com/get.php?username=a&password=b")?.server).contains("https://"))
+    check("https is quiet", XtreamLinkParser.httpWarning("https://h.com").isEmpty())
+
     println("FeaturesTest: $passed/$passed passed")
 }
